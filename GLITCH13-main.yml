@@ -1,0 +1,82 @@
+name: Build GLITCH 13 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Extract GLITCH 13 project ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/glitch13-source"
+          ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "No project ZIP found in the repository root."
+            exit 1
+          fi
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/glitch13-source"
+          PROJECT_DIR="$(find "$RUNNER_TEMP/glitch13-source" -type f -name settings.gradle -printf '%h\n' -quit)"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "Could not find settings.gradle inside the ZIP."
+            find "$RUNNER_TEMP/glitch13-source" -maxdepth 4 -type f | head -80
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found at: $PROJECT_DIR"
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+            if [ -x "$SDKMANAGER" ]; then
+              echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+              export PATH="$(dirname "$SDKMANAGER"):$PATH"
+            else
+              echo "sdkmanager was not found on the GitHub runner."
+              exit 1
+            fi
+          fi
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          gradle --no-daemon --stacktrace assembleDebug
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/output/GLITCH13.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GLITCH13-APK
+          path: output/GLITCH13.apk
+          if-no-files-found: error
